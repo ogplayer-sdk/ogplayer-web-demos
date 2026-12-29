@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skip intro and chapters demo · OGPlayer</title>
+<meta name="description" content="Try a Skip intro button, a Skip credits button and named chapters on the seek bar, all from one list of times per video. Restyle the buttons with a line of CSS, or switch them off.">
+<link rel="stylesheet" href="./assets/demo.css">
+</head>
+<body>
+<div class="wrap">
+  <og-player id="pl"></og-player>
+  <div class="chips" id="mode" style="margin-top:14px">
+    <button class="chip" data-mode="default">Default</button>
+    <button class="chip" data-mode="branded">Branded</button>
+    <button class="chip" data-mode="off">Off</button>
+  </div>
+  <p class="note" id="note"></p>
+  <div class="log" id="log"></div>
+  <footer class="demo" id="foot"></footer>
+</div>
+<script type="importmap">{ "imports": { "ogplayer": "./node_modules/ogplayer/dist/ogplayer.js" } }</script>
+<script type="module">
+import { OGPlayer } from "ogplayer";
+import { pageHeader, makeLog, attachEventLogging, TOS, FOOTER } from "./assets/demo.js";
+
+pageHeader("Skip intro & chapters",
+  "Skip buttons for the intro and the credits, and named chapters on the seek bar: one list of times per video.");
+document.getElementById("foot").textContent = FOOTER;
+
+const player = new OGPlayer();
+const el = document.getElementById("pl");
+el.player = player;
+const log = makeLog(document.getElementById("log"));
+attachEventLogging(player, log);
+
+// Times are in milliseconds. A chapter lasts until the next one starts.
+const markers = [
+  { type: "INTRO", startMs: 0, endMs: 25_000 },
+  { type: "CREDITS", startMs: 590_000, endMs: 705_000 },
+  { type: "CHAPTER", startMs: 0, title: "Opening" },
+  { type: "CHAPTER", startMs: 25_000, title: "The Bridge" },
+  { type: "CHAPTER", startMs: 50_000, title: "Control Room" },
+  { type: "CHAPTER", startMs: 130_000, title: "The Rooftop" },
+  { type: "CHAPTER", startMs: 230_000, title: "The Plan" },
+  { type: "CHAPTER", startMs: 330_000, title: "Second Chance" },
+  { type: "CHAPTER", startMs: 440_000, title: "The Attack" },
+  { type: "CHAPTER", startMs: 510_000, title: "Face to Face" },
+  { type: "CHAPTER", startMs: 590_000, title: "Credits" },
+  { type: "CHAPTER", startMs: 705_000, title: "Epilogue" },
+];
+const episodes = ["Episode 1", "Episode 2"].map((title) => ({
+  url: TOS,
+  title,
+  thumbnailTrackUrl: "https://media.ogplayer.tv/tos/storyboard/storyboard.vtt",
+  markers,
+}));
+
+const CONFIGS = {
+  default: {},
+  // The skip button takes the style of the "Up next" card.
+  branded: {
+    upNextStyle: "background:#F6C445;color:#131313;font-weight:600;" +
+      "border-radius:999px;left:16px;right:auto",
+  },
+  off: { showSkipButton: false, showChapters: false },
+};
+const NOTES = {
+  default: "“Skip intro” shows for the first 10 seconds, then comes back with " +
+    "the controls. Each gap in the seek bar starts a chapter: hover or drag to " +
+    "read its name. Go to the Credits chapter at 9:50 for “Skip credits”; one " +
+    "last scene follows, then the “Up next” card.",
+  branded: "upNextStyle — one line of CSS gives the “Up next” card and the " +
+    "skip buttons your colour, shape and place.",
+  off: "showSkipButton: false, showChapters: false — no skip buttons and a " +
+    "plain seek bar; the “Up next” card stays.",
+};
+
+function show(mode) {
+  document.querySelectorAll("#mode .chip").forEach((c) =>
+    c.classList.toggle("on", c.dataset.mode === mode));
+  document.getElementById("note").textContent =
+    `${NOTES[mode]} Both episodes are Tears of Steel; changing modes starts over.`;
+  el.config = CONFIGS[mode];
+  log("— loading playlist (2 episodes) —");
+  player.loadPlaylist(episodes);
+}
+
+document.querySelectorAll("#mode .chip").forEach((c) =>
+  c.addEventListener("click", () => show(c.dataset.mode)));
+show("default");
+</script>
+</body>
+</html>

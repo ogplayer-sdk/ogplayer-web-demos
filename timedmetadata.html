@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timed metadata demo: ID3, emsg and DATERANGE cues in your app · OGPlayer</title>
+<meta name="description" content="Watch timed metadata reach your app as the video plays: ID3 program info, a SCTE-35 ad break and chapter cues from HLS and MPEG-DASH, all through one callback. An ad-break countdown and tracking beacons show where an SSAI tracking SDK plugs in.">
+<link rel="stylesheet" href="./assets/demo.css">
+<style>
+  /* The ad-break chip sits in the player's top-start overlay slot: the SDK
+     keeps it clear of the controls, and it stays on screen in fullscreen. */
+  .adchip { display:inline-block; margin:12px; padding:5px 10px; border-radius:4px;
+    background:#F6C445; color:#000; font-size:13px; font-weight:700;
+    font-variant-numeric:tabular-nums; pointer-events:none; }
+  .adchip[hidden] { display:none; }
+  /* The raw cues carry long unbroken values (SCTE-35 hex): wrap them in the log. */
+  #log { overflow-wrap:anywhere; }
+  .cues { list-style:none; background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.07);
+    border-radius:10px; max-height:320px; overflow:auto; margin-bottom:6px; }
+  .cues li { display:grid; grid-template-columns:62px 88px minmax(0,1fr) auto; gap:4px 12px;
+    align-items:baseline; padding:9px 12px; font-size:13px; line-height:1.45;
+    border-top:1px solid rgba(255,255,255,.06); }
+  .cues li:first-child { border-top:0; }
+  .cues li.empty { display:block; color:rgba(255,255,255,.48); }
+  .cues .at { font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; color:rgba(255,255,255,.6); }
+  .cues .ty { justify-self:start; font-size:10px; font-weight:700; letter-spacing:.8px;
+    padding:2.5px 6px; border-radius:4px; background:rgba(255,255,255,.09); color:rgba(255,255,255,.8); }
+  .cues .kv { overflow-wrap:anywhere; }
+  .cues .kv i { font-style:normal; color:rgba(255,255,255,.48); }
+  .cues .dur { color:rgba(255,255,255,.48); font-size:12px; white-space:nowrap; }
+  .cues li.ad .ty, .cues li.beacon .ty { background:rgba(246,196,69,.14); color:#F6C445; }
+  .cues li.beacon .kv { color:#F6C445; }
+  @media (max-width:560px) {
+    .cues li { grid-template-columns:auto 1fr auto; }
+    .cues .dur { grid-row:1; grid-column:3; }
+    .cues .kv { grid-column:1 / -1; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <og-player id="pl"><span slot="top-start" class="adchip" id="adchip" hidden>Ad break · <span id="adleft">0:10</span></span></og-player>
+  <div class="chips" id="chips"></div>
+  <div class="group" style="margin:14px 0 8px">CUES · NEWEST FIRST</div>
+  <ol class="cues" id="cues"></ol>
+  <p class="note" id="note"></p>
+  <div class="log" id="log"></div>
+  <footer class="demo" id="foot"></footer>
+</div><script type="importmap">{ "imports": { "ogplayer": "./node_modules/ogplayer/dist/ogplayer.js" } }</script>
+<script type="module">
+import { OGPlayer } from "ogplayer";
+import { pageHeader, makeLog, attachEventLogging, FOOTER } from "./assets/demo.js";
+
+pageHeader("Timed metadata", "Timed metadata is data the stream carries on its own timeline: ID3 tags, emsg boxes, EXT-X-DATERANGE. onTimedMetadata hands each cue to your app as the playhead reaches it, and that callback is where an SSAI tracking SDK plugs in.");
+document.getElementById("foot").textContent = FOOTER;
+
+const player = new OGPlayer();
+const el = document.getElementById("pl");
+el.player = player;
+// One audio track and no subtitles: the buttons that would open an empty
+// menu are hidden; the quality ladder stays.
+el.config = { showSubtitleButton: false, showAudioTrackButton: false };
+const log = makeLog(document.getElementById("log"));
+attachEventLogging(player, log); // every cue in full, as onTimedMetadata: OGTimedMetadata(…)
+
+// Tears of Steel with cues the way a packager writes them — ID3 program info
+// at 0:02, a 10 s ad break at 0:40 (SCTE-35), an ID3 chapter at 1:05 and a
+// DATERANGE chapter at 1:15 — in three packagings of the same program.
+const BASE = "https://media.ogplayer.tv/tos-metadata";
+const formats = {
+  "HLS · TS": [`${BASE}/hls-ts/master.m3u8`,
+    "MPEG-TS segments: the ID3 tags ride in the transport stream; the ad break and chapter 3 are EXT-X-DATERANGE tags in the playlist."],
+  "HLS · CMAF": [`${BASE}/hls-cmaf/master.m3u8`,
+    "fMP4 segments: ID3 travels in emsg boxes. The ad break arrives twice, as a DATERANGE in the playlist and as a SCTE-35 emsg in the segments: two cues, one break."],
+  "DASH": [`${BASE}/dash/manifest.mpd`,
+    "The same fMP4 segments under an MPD: ID3 and SCTE-35 in emsg boxes, and the ad break once more as an MPD EventStream event. DASH has no DATERANGE, so there is no chapter 3 cue."],
+};
+const ABOUT = "The chip over the player and the tracking beacons in the list are this page's own code, " +
+  "driven only by the ad-break cue (startMs + durationMs) and the position onProgress reports: the work an " +
+  "SSAI tracking SDK does in your app. Seek back before 0:40 and the cues fire again. ";
+
+// ── The cue list (newest first). Stream data goes in as text, never markup.
+const cuesEl = document.getElementById("cues");
+const clock = (ms) => {
+  const s = Math.max(0, ms) / 1000;
+  return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+};
+const short = (v, n = 40) => (v.length > n ? `${v.slice(0, n)}…` : v);
+function clearCues() {
+  cuesEl.innerHTML = '<li class="empty">Cues show up here as the playhead reaches them, the first at 0:02.</li>';
+}
+function addRow(cls, atMs, type, parts, durationMs = null) {
+  cuesEl.querySelector(".empty")?.remove();
+  const li = document.createElement("li");
+  li.className = cls;
+  li.dataset.type = type;
+  const span = (c, text) => {
+    const s = document.createElement("span");
+    s.className = c;
+    if (text != null) s.textContent = text;
+    li.appendChild(s);
+    return s;
+  };
+  span("at", clock(atMs));
+  span("ty", type);
+  const kv = span("kv");
+  parts.forEach(([k, v], i) => {
+    if (i) kv.append(" · ");
+    if (k) { const name = document.createElement("i"); name.textContent = `${k} `; kv.append(name); }
+    kv.append(String(v));
+  });
+  span("dur", durationMs == null ? "" : `${(durationMs / 1000).toFixed(1)} s`);
+  cuesEl.prepend(li);
+  while (cuesEl.children.length > 60) cuesEl.lastChild.remove();
+}
+// The key fields of a cue: an emsg's scheme and payload size, every other
+// cue's text fields (START-DATE and the durations go to the duration column).
+const SKIP = new Set(["START-DATE", "DURATION", "PLANNED-DURATION"]);
+function keyFields(m) {
+  if (m.type === "EMSG") {
+    return [["scheme", m.schemeIdUri], ["value", m.value], ["id", m.id],
+            ["message", m.messageData ? `${m.messageData.length} bytes` : "none"]];
+  }
+  return Object.entries(m.fields).filter(([k]) => !SKIP.has(k))
+    .map(([k, v]) => [k, short(v, k.startsWith("SCTE35-") ? 18 : 40)]);
+}
+
+// ── Ad breaks: what an SSAI tracking SDK does with the cues. ───────────────
+// A DATERANGE of the ad-break CLASS, or any cue carrying SCTE-35, is an ad
+// break. The same break often comes on more than one carrier (DATERANGE +
+// SCTE-35 emsg, MPD EventStream): cues over the same time range are one break.
+const AD_BREAK_CLASS = "urn:ogplayer:demo:ad-break";
+const isAdBreak = (m) =>
+  (m.type === "DATERANGE" && (m.fields.CLASS === AD_BREAK_CLASS || "SCTE35-OUT" in m.fields)) ||
+  (m.type === "EMSG" && /scte35/i.test(m.schemeIdUri ?? ""));
+let breaks = []; // { startMs, endMs, name, fired: Set | null }
+function adBreakFor(m) {
+  if (m.durationMs == null) return null; // open-ended: nothing to count down
+  const endMs = m.startMs + m.durationMs;
+  let b = breaks.find((x) => Math.abs(x.startMs - m.startMs) <= 500 && Math.abs(x.endMs - endMs) <= 500);
+  if (!b) {
+    b = { startMs: m.startMs, endMs, name: `SCTE-35 ${m.id ?? ""}`.trim(), fired: null };
+    breaks.push(b);
+  }
+  if (m.type === "DATERANGE" && m.id) b.name = m.id;
+  return b;
+}
+
+// The five beacons of a tracked ad: start when the playhead enters the break,
+// each quartile when playback crosses it, complete when playback reaches the
+// end. A jump (a seek) crosses nothing; leaving the break by one ends the ad
+// without a complete.
+const QUARTILES = [[0.25, "firstQuartile"], [0.5, "midpoint"], [0.75, "thirdQuartile"]];
+const STEP_MS = 1500; // onProgress ticks every 250 ms; a bigger step is a seek
+const chip = document.getElementById("adchip");
+const adLeft = document.getElementById("adleft");
+let lastPos = null;
+function beacon(b, name, pos) {
+  addRow("beacon", pos, "BEACON", [["", name], ["break", b.name]]);
+  log(`beacon: ${name} (${b.name}) at ${clock(pos)}`);
+}
+function track(pos) {
+  const prev = lastPos ?? pos;
+  lastPos = pos;
+  const played = pos >= prev && pos - prev <= STEP_MS;
+  let current = null;
+  for (const b of breaks) {
+    const inside = pos >= b.startMs && pos < b.endMs;
+    if (inside && !b.fired) {
+      b.fired = new Set();
+      beacon(b, "start", pos);
+    }
+    if (b.fired) {
+      for (const [q, name] of QUARTILES) {
+        const at = b.startMs + q * (b.endMs - b.startMs);
+        if (played && prev < at && pos >= at && !b.fired.has(name)) {
+          b.fired.add(name);
+          beacon(b, name, pos);
+        }
+      }
+      if (!inside) {
+        if (played && prev < b.endMs && pos >= b.endMs) beacon(b, "complete", pos);
+        else addRow("ad", pos, "AD BREAK", [["", "left by a seek"], ["break", b.name], ["", "no complete"]]);
+        b.fired = null;
+      }
+    }
+    if (inside) current = b;
+  }
+  // The chip: the cue's range and the playhead, nothing else.
+  chip.hidden = !current;
+  if (current) {
+    const s = Math.ceil((current.endMs - pos) / 1000);
+    adLeft.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+}
+
+player.addListener({
+  onTimedMetadata(m) {
+    const b = isAdBreak(m) ? adBreakFor(m) : null;
+    addRow(b ? "ad" : "", m.startMs, m.type, keyFields(m), m.durationMs);
+    if (b && lastPos !== null) track(lastPos); // the playhead may be inside it already
+  },
+  onProgress(positionMs) { track(positionMs); },
+});
+
+const chips = document.getElementById("chips");
+function play(label) {
+  const [url, note] = formats[label];
+  [...chips.children].forEach((c) => c.classList.toggle("on", c.textContent === label));
+  document.getElementById("note").textContent = ABOUT + note;
+  breaks = [];
+  lastPos = null;
+  chip.hidden = true;
+  clearCues();
+  log(`— loading ${label} —`);
+  player.load({ url, title: "Tears of Steel — timed metadata" });
+}
+for (const label of Object.keys(formats)) {
+  const b = document.createElement("button");
+  b.className = "chip";
+  b.textContent = label;
+  b.addEventListener("click", () => play(label));
+  chips.appendChild(b);
+}
+play("HLS · TS");
+</script>
+</body>
+</html>
